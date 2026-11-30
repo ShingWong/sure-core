@@ -109,6 +109,13 @@ Content-Type: text/html\r\n\
 }
 
 #[test]
+fn repeated_parses_are_byte_identical() {
+    let first = parse_message(MESSAGE, &Limits::default()).unwrap();
+    let second = parse_message(MESSAGE, &Limits::default()).unwrap();
+    assert_eq!(first, second);
+}
+
+#[test]
 fn finish_without_any_input_is_empty_message() {
     let mut parser = MessageParser::new(Limits::default()).unwrap();
     let mut collected = Vec::new();

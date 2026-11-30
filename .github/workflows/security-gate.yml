@@ -1,5 +1,5 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
-# Project lextelligent
+# SPDX-License-Identifier: MIT
+# Project Sure
 name: Security gate
 
 # Central gate: public structural rules from sure-ci-gate, private filter terms

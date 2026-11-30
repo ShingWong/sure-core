@@ -1,0 +1,556 @@
+# sure-core invariant registry (machine-readable companion to docs/INVARIANTS.md)
+# Status: proposed | specified | implemented | tested | hardened | frozen
+# `hardened` requires passing CI evidence linked below.
+schema: 1
+part: sure-core
+dir: <sure-core checkout>
+owner: sure-core
+spec: docs/INVARIANTS.md
+version: 0.1.0
+license: MIT
+updated: 2026-11-30
+brain: sure-core
+
+crates:
+  - name: sure-mime
+    version: 0.1.0
+    status: implemented-subset
+  - name: "(rest of crate set)"
+    version: null
+    status: unspecified
+    open: OPEN-SURE-CORE-001
+
+invariants:
+  - id: SURE-MIME-001
+    title: No unsafe code
+    statement: >
+      The crate contains no unsafe code, in any target or feature combination.
+    type: safety
+    enforcement:
+      - "compile-time #![forbid(unsafe_code)]"
+      - "workspace lints.rust unsafe_code = forbid"
+      - "clippy --all-targets --all-features -D warnings"
+    evidence:
+      - crates/sure-mime/src/lib.rs
+      - .github/workflows/ci.yml
+    status: hardened
+    failure: n/a (compile error)
+
+  - id: SURE-MIME-002
+    title: No ambient authority
+    statement: >
+      The parser performs no filesystem, network, process, clock, environment,
+      thread or randomness access; it depends only on core and alloc.
+    type: security
+    enforcement:
+      - "architecture: only core + alloc"
+      - "zero runtime dependencies"
+      - "grep gate over src"
+    evidence:
+      - crates/sure-mime/Cargo.toml
+      - crates/sure-mime/src/lib.rs
+      - docs/security-validation.md
+    status: implemented
+    failure: n/a (compile error / dependency review)
+
+  - id: SURE-MIME-003
+    title: No panic on input paths
+    statement: >
+      No input path panics or calls unwrap or expect; every malformed input
+      returns a typed Error.
+    type: safety
+    enforcement:
+      - "crate-level deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)"
+      - "clippy in CI"
+      - "property tests over arbitrary bytes"
+    evidence:
+      - crates/sure-mime/src/lib.rs
+      - crates/sure-mime/tests/properties.rs::arbitrary_bytes_never_panic
+      - crates/sure-mime/tests/malformed.rs::arbitrary_small_inputs_never_panic
+    status: tested
+    failure: typed Error
+
+  - id: SURE-MIME-004
+    title: Bounded retained allocation
+    statement: >
+      Every retained allocation is bounded by Limits. The analytic resident
+      ceiling is max_body_bytes + max_message_bytes + 4*max_header_bytes +
+      (max_mime_depth+2)*(max_boundary_len + 2*max_chunk_bytes + 1024) +
+      64*max_parts + 4096 bytes; approximately 101 MiB at defaults and
+      12.5 MiB at Limits::hardened().
+    type: resource
+    enforcement:
+      - "limit check before every growth point"
+      - "checked or saturating byte counters"
+      - "attachment bytes streamed, not accumulated"
+    evidence:
+      - crates/sure-mime/src/limits.rs
+      - crates/sure-mime/src/parser.rs
+      - crates/sure-mime/tests/limits.rs
+    status: specified
+    failure: "LimitExceeded { limit, max, observed }"
+
+  - id: SURE-MIME-005
+    title: Bounded emitted chunks
+    statement: >
+      Every emitted BodyChunk, AttachmentChunk, Preamble and Epilogue is no
+      larger than max_chunk_bytes. Chunk segmentation may vary with push
+      boundaries but never exceeds the bound.
+    type: resource
+    enforcement:
+      - "data.chunks(max_chunk_bytes)"
+      - "output flush at max_chunk_bytes"
+    evidence:
+      - crates/sure-mime/tests/limits.rs::chunk_size_bounds_every_emitted_chunk
+      - crates/sure-mime/src/parser.rs
+    status: tested
+    failure: "not an error; chunks are coalesced to the bound"
+
+  - id: SURE-MIME-006
+    title: Bounded header blocks and lines
+    statement: >
+      A header block is at most max_header_bytes, contains at most
+      max_header_count fields, and each physical line is at most
+      max_header_line_len; the exact boundary is accepted.
+    type: resource
+    enforcement:
+      - "HeaderCollector::push_byte checks max_header_bytes"
+      - "parse_header_block checks count and line length"
+    evidence:
+      - crates/sure-mime/tests/headers.rs
+      - crates/sure-mime/tests/limits.rs
+      - crates/sure-mime/tests/malformed.rs::header_bomb_is_bounded
+    status: tested
+    failure: "LimitKind::HeaderBytes / HeaderCount / HeaderLineLength"
+
+  - id: SURE-MIME-007
+    title: Bounded depth, parts and fixed PartPath
+    statement: >
+      Nesting depth is at most max_mime_depth and never exceeds 32; total parts
+      are at most max_parts and never exceed 65535; PartPath is a fixed
+      32-segment u16 value that does not allocate.
+    type: resource
+    enforcement:
+      - "PartPath::child depth check"
+      - "MessageParser::register_part part-count check"
+      - "Limits::validate range checks"
+    evidence:
+      - crates/sure-mime/src/path.rs
+      - crates/sure-mime/tests/limits.rs::enforces_depth
+      - crates/sure-mime/tests/limits.rs::enforces_part_count
+      - crates/sure-mime/tests/malformed.rs::deeply_nested_multipart_is_rejected
+    status: tested
+    failure: "LimitKind::MimeDepth / PartCount"
+
+  - id: SURE-MIME-008
+    title: Line-start boundary semantics
+    statement: >
+      A boundary matches only at a line start; open and close delimiters and
+      trailing transport padding are recognised; the CRLF immediately before a
+      delimiter belongs to the delimiter, not the part body; accepted boundary
+      length is 1..=70 printable bytes.
+    type: security
+    enforcement:
+      - "Scanner state machine"
+      - "build_meta boundary validation"
+      - "Limits::max_boundary_len"
+    evidence:
+      - crates/sure-mime/tests/multipart.rs::boundary_like_body_text_is_not_a_delimiter
+      - crates/sure-mime/tests/multipart.rs::accepts_trailing_whitespace_on_delimiters
+      - crates/sure-mime/tests/malformed.rs::boundary_in_body_is_only_a_delimiter_at_line_start
+    status: tested
+    failure: "MultipartError::InvalidBoundary / MissingBoundary / Unterminated"
+
+  - id: SURE-MIME-009
+    title: Streaming decoder resumability
+    statement: >
+      Transfer decoders carry state across arbitrary chunk boundaries; an
+      incomplete or invalid base64 or quoted-printable sequence at finish
+      returns a typed Decode error rather than guessed bytes.
+    type: safety
+    enforcement:
+      - "streaming Base64Decoder and QuotedPrintableDecoder state machines"
+      - "finish validates the tail"
+    evidence:
+      - crates/sure-mime/tests/decode.rs::base64_split_at_every_byte
+      - crates/sure-mime/tests/decode.rs::quoted_printable_split_at_every_byte
+      - crates/sure-mime/tests/decode.rs::rejects_invalid_base64
+      - crates/sure-mime/tests/decode.rs::rejects_invalid_quoted_printable
+    status: tested
+    failure: "Error::Decode(DecodeError::*)"
+
+  - id: SURE-MIME-010
+    title: Semantic streaming equivalence
+    statement: >
+      For a fixed byte stream and Limits, any push segmentation yields the
+      same success or failure, the same ordered Headers/PartStart/PartEnd/
+      MessageEnd sequence, the same per-path concatenation of body,
+      attachment, preamble and epilogue bytes, and the same MessageSummary.
+      Chunk segmentation itself may vary.
+    type: determinism
+    enforcement:
+      - "single incremental state machine"
+      - "no push-boundary-dependent decisions"
+    evidence:
+      - crates/sure-mime/tests/streaming.rs::split_at_every_byte_matches_whole_message
+      - crates/sure-mime/tests/streaming.rs::nested_split_at_every_byte
+      - crates/sure-mime/tests/properties.rs::chunking_preserves_success_or_failure
+      - crates/sure-mime/tests/multipart.rs::split_at_every_byte_matches_single_push
+    status: tested
+    failure: "same typed error on both paths (variant equality not yet asserted; OPEN-SURE-CORE-016)"
+
+  - id: SURE-MIME-011
+    title: Determinism
+    statement: >
+      Identical bytes, limits and call sequence produce byte-identical output;
+      the crate uses no RNG, clock, hash-map iteration or global mutable state.
+    type: determinism
+    enforcement:
+      - "pure functions and ordered Vec storage"
+      - "no globals or unordered iteration"
+    evidence:
+      - crates/sure-mime/tests/streaming.rs::repeated_parses_are_byte_identical
+      - crates/sure-mime/src/parser.rs
+    status: tested
+    failure: n/a
+
+  - id: SURE-MIME-012
+    title: Attachment bytes are not retained
+    statement: >
+      Attachment bytes are emitted once to the sink and ownership transfers to
+      the host; parse_message drops attachment chunks immediately and retains
+      metadata only.
+    type: security
+    enforcement:
+      - "flush_part moves the Vec out of the parser"
+      - "parse_message discards AttachmentChunk"
+      - "AttachmentMeta contains no bytes"
+    evidence:
+      - crates/sure-mime/src/parser.rs
+      - crates/sure-mime/tests/multipart.rs::attachment_bytes_are_not_in_the_body
+    status: tested
+    failure: n/a (host must write or discard)
+
+  - id: SURE-MIME-013
+    title: no_std and Wasm portability
+    statement: >
+      The library is no_std plus alloc and builds with --no-default-features
+      for wasm32-unknown-unknown and wasm32-wasip2.
+    type: portability
+    enforcement:
+      - "#![cfg_attr(not(test), no_std)]"
+      - "extern crate alloc"
+      - "CI target checks"
+    evidence:
+      - crates/sure-mime/src/lib.rs
+      - .github/workflows/ci.yml
+    status: tested
+    failure: n/a (build failure)
+
+  - id: SURE-MIME-014
+    title: Fail closed outside the subset
+    statement: >
+      Unsupported constructs either fail closed with a typed error or degrade
+      exactly as documented in docs/INVARIANTS.md section 7; no silent
+      reinterpretation of security-relevant metadata occurs.
+    type: compat
+    enforcement:
+      - "explicit matches for transfer encoding, boundary, disposition, charset and multipart state"
+    evidence:
+      - crates/sure-mime/tests/malformed.rs
+      - crates/sure-mime/tests/params.rs
+      - crates/sure-mime/tests/addresses.rs
+      - docs/INVARIANTS.md
+    status: tested
+    failure: "typed Error or documented degradation"
+
+  - id: SURE-MIME-015
+    title: Log-safe error taxonomy
+    statement: >
+      Errors are typed and log-safe: no attacker-controlled bytes appear in
+      Display or Debug.
+    type: security
+    enforcement:
+      - "error types carry enums, numbers or at most one byte"
+    evidence:
+      - crates/sure-mime/src/error.rs
+      - crates/sure-mime/tests/malformed.rs::error_display_never_echoes_attacker_bytes
+    status: tested
+    failure: n/a
+
+  - id: SURE-MIME-016
+    title: Shared-fixture parser parity
+    statement: >
+      For the shared sure-mail fixture corpus, sure-mime produces the expected
+      structure, attachment metadata, decoded sizes and text bodies. The
+      decision is dual with sure-mime canonical for the security boundary, and
+      every intentional divergence is listed with the fixture needed to
+      demonstrate it.
+    type: parity
+    enforcement:
+      - "golden fixture test over five shared fixtures"
+      - "explicit divergence list D1-D14"
+    evidence:
+      - crates/sure-mime/tests/parity.rs
+      - crates/sure-mime/tests/fixtures/parity
+      - docs/INVARIANTS.md
+    status: tested
+    failure: "divergence list; no cross-language oracle yet"
+
+  - id: SURE-MIME-017
+    title: Versioning of grammar, limits and errors
+    statement: >
+      Accepted-input grammar, default Limits, event shapes and error enums are
+      compatibility surface. A change to any of them is breaking and requires a
+      minor bump, a migration note and fixture updates before 1.0.
+    type: compat
+    enforcement:
+      - "review against docs/INVARIANTS.md sections 4.2 and 9"
+    evidence:
+      - docs/INVARIANTS.md
+    status: specified
+    failure: "release rejected by owner review"
+
+  - id: SURE-MIME-018
+    title: Zero runtime dependencies and licence allowlist
+    statement: >
+      The shipped crate has zero runtime dependencies; the repository is MIT;
+      the dependency graph stays inside the deny.toml allowlist and excludes
+      GPL, AGPL and SSPL.
+    type: licensing
+    enforcement:
+      - "empty [dependencies]"
+      - "deny.toml allowlist and bans"
+      - "CI cargo-deny, cargo-audit and SBOM"
+    evidence:
+      - crates/sure-mime/Cargo.toml
+      - deny.toml
+      - .github/workflows/ci.yml
+      - sbom.cdx.json
+      - docs/dependency-licenses.md
+    status: tested
+    failure: "CI failure (cargo-deny / cargo-audit)"
+
+  - id: SURE-MIME-019
+    title: Bounded literal encoded-word fallback
+    statement: >
+      Malformed RFC 2047 encoded words are preserved literally, output is
+      capped at max_output on a UTF-8 character boundary, and the fallback is
+      linear in the input without repeated rescans.
+    type: security
+    enforcement:
+      - "single-pass bounded copy of the shaped word or token"
+    evidence:
+      - crates/sure-mime/tests/decode.rs::preserves_malformed_encoded_words
+      - crates/sure-mime/tests/decode.rs::bounds_encoded_word_output
+      - crates/sure-mime/tests/properties.rs::encoded_word_output_is_bounded
+    status: tested
+    failure: "no error; literal preservation"
+
+  - id: SURE-MIME-020
+    title: Address and display-name bounds
+    statement: >
+      Address lists are capped at 10000 entries including group members,
+      display names at 1024 bytes, local parts at 64 bytes and domains at 255
+      bytes.
+    type: resource
+    enforcement:
+      - "explicit MAX_ADDRESSES, MAX_DISPLAY_NAME, MAX_LOCAL_PART and MAX_DOMAIN checks"
+    evidence:
+      - crates/sure-mime/src/address.rs
+      - crates/sure-mime/tests/addresses.rs::bounds_address_count
+      - crates/sure-mime/tests/properties.rs::addresses_are_never_unbounded
+    status: tested
+    failure: "AddressError::TooLong / TooManyAddresses"
+
+  - id: SURE-MIME-021
+    title: DKIM is formatting only
+    statement: >
+      DKIM support is header and body canonicalization only; it makes no
+      authentication or cryptographic claim and performs no hashing or key
+      handling.
+    type: security
+    enforcement:
+      - "scope: no crypto dependencies or code"
+      - "documentation states formatting only"
+    evidence:
+      - crates/sure-mime/src/dkim.rs
+      - crates/sure-mime/tests/dkim.rs
+      - SECURITY.md
+    status: specified
+    failure: n/a (host verifier owns authentication)
+
+  - id: SURE-MIME-022
+    title: Deterministic parser lifecycle
+    statement: >
+      A parser has one terminal success; any error poisons the instance and
+      subsequent calls return AlreadyFailed; a second finish returns Finished.
+    type: api
+    enforcement:
+      - "failed and finished flags checked at entry"
+    evidence:
+      - crates/sure-mime/tests/malformed.rs::parser_cannot_be_reused_after_error
+      - crates/sure-mime/tests/malformed.rs::parser_cannot_finish_twice
+      - crates/sure-mime/tests/streaming.rs::finish_without_any_input_is_empty_message
+    status: tested
+    failure: "Error::AlreadyFailed / Error::Finished"
+
+  - id: SURE-MIME-023
+    title: Limits are validated, not clamped
+    statement: >
+      Limits::validate rejects zero, inconsistent or unrepresentable sets
+      instead of clamping, and exact-boundary values are accepted.
+    type: api
+    enforcement:
+      - "explicit validation before parser construction"
+    evidence:
+      - crates/sure-mime/src/limits.rs
+      - crates/sure-mime/tests/limits.rs::rejects_invalid_limits
+      - crates/sure-mime/tests/limits.rs::accepts_exactly_the_message_byte_limit
+    status: tested
+    failure: "Error::InvalidLimits(&'static str)"
+
+  - id: SURE-CORE-001
+    title: Honest crate-set scope
+    statement: >
+      The workspace ships exactly one crate, sure-mime 0.1, and describes it as
+      an implemented subset; no other crate is claimed.
+    type: compat
+    enforcement:
+      - "workspace manifest and README status table"
+    evidence:
+      - Cargo.toml
+      - README.md
+      - "hub: sure-master/spec/parts.yaml"
+    status: specified
+    failure: "n/a"
+
+  - id: SURE-CORE-002
+    title: Toolchain and MSRV policy
+    statement: >
+      Edition 2021, MSRV 1.81, stable toolchain, workspace-wide forbid of
+      unsafe code and denial of dbg!, todo! and unimplemented!.
+    type: portability
+    enforcement:
+      - "rust-toolchain.toml"
+      - "workspace lints"
+      - "CI stable toolchain"
+    evidence:
+      - Cargo.toml
+      - rust-toolchain.toml
+      - .github/workflows/ci.yml
+    status: specified
+    failure: "build failure"
+
+  - id: SURE-CORE-003
+    title: CI gate completeness
+    statement: >
+      Every change passes format, clippy -D warnings, debug and release tests,
+      docs, both Wasm target checks and the supply-chain job; the external
+      security gate is pinned by SHA.
+    type: process
+    enforcement:
+      - ".github/workflows/ci.yml"
+      - ".github/workflows/security-gate.yml"
+    evidence:
+      - .github/workflows/ci.yml
+      - .github/workflows/security-gate.yml
+    status: specified
+    failure: "CI failure / merge blocked"
+
+  - id: SURE-CORE-004
+    title: Public fixtures only, no secrets
+    statement: >
+      Only public or checked-in fixtures are used; no proprietary code,
+      secrets, credentials or private filter terms are stored in this
+      repository.
+    type: security
+    enforcement:
+      - "external security gate pinned by SHA"
+      - "fixture provenance documented"
+    evidence:
+      - SECURITY.md
+      - crates/sure-mime/tests/fixtures/parity
+    status: specified
+    failure: "security gate failure"
+
+  - id: SURE-CORE-005
+    title: Evidence-gated status claims
+    statement: >
+      Cross-crate compatibility is governed by this spec and spec/parts.yaml;
+      a part cannot claim hardened without linked evidence that runs in CI.
+    type: compat
+    enforcement:
+      - "hub review"
+      - "manifest schema"
+    evidence:
+      - "hub: sure-master/spec/parts.yaml"
+      - docs/INVARIANTS.md
+    status: specified
+    failure: "handover rejected"
+
+open_items:
+  - id: OPEN-SURE-CORE-001
+    question: What is the complete sure-core crate set beyond sure-mime, and what are their contracts?
+    owner: hub/architecture
+    due: 2026-12-15
+  - id: OPEN-SURE-CORE-002
+    question: PHASE-1-BUILD-SPEC.md is referenced but absent; which crate list and phase gates does it require?
+    owner: architecture
+    due: 2026-12-15
+  - id: OPEN-SURE-CORE-003
+    question: Which parser is canonical long-term and who owns the differential harness?
+    owner: sure-core + sure-mail
+    due: 2026-12-31
+  - id: OPEN-SURE-CORE-004
+    question: Run and record a fuzz campaign with corpus and duration.
+    owner: sure-core
+    due: 2026-12-15
+  - id: OPEN-SURE-CORE-005
+    question: Measure real peak allocation against the analytic ceiling.
+    owner: sure-core
+    due: 2026-12-31
+  - id: OPEN-SURE-CORE-006
+    question: MSRV 1.81 is declared but CI builds only stable; add a 1.81 job or raise the MSRV.
+    owner: sure-core
+    due: 2026-12-15
+  - id: OPEN-SURE-CORE-007
+    question: Should public error enums be #[non_exhaustive]?
+    owner: sure-core
+    due: 2026-12-15
+  - id: OPEN-SURE-CORE-008
+    question: Base64 unused-bit policy - accept or reject non-canonical trailing bits?
+    owner: sure-core
+    due: 2026-12-31
+  - id: OPEN-SURE-CORE-009
+    question: Is QP line-length or trailing-whitespace enforcement required by the target profile?
+    owner: sure-core
+    due: 2026-12-31
+  - id: OPEN-SURE-CORE-010
+    question: message/rfc822 policy - keep opaque or recurse with a depth bound?
+    owner: sure-core
+    due: 2027-01-15
+  - id: OPEN-SURE-CORE-011
+    question: multipart/digest special-casing and the multipart/signed verification boundary with sure-crypt.
+    owner: sure-core + sure-crypt
+    due: 2027-01-15
+  - id: OPEN-SURE-CORE-012
+    question: Charset coverage - add an audited edge decoder or keep the three-charset rejection policy?
+    owner: sure-core
+    due: 2027-01-15
+  - id: OPEN-SURE-CORE-013
+    question: Body API divergence - bodyText/bodyHtml selection vs concatenated body.
+    owner: sure-mail + sure-core
+    due: 2026-12-31
+  - id: OPEN-SURE-CORE-014
+    question: Add CHANGELOG.md and a release checklist; define sign-off for breaking grammar/limit changes.
+    owner: sure-core
+    due: 2026-12-15
+  - id: OPEN-SURE-CORE-015
+    question: CI drift - grep gates claimed in docs but absent from ci.yml; add the gates or correct the docs.
+    owner: sure-core
+    due: 2026-12-08
+  - id: OPEN-SURE-CORE-016
+    question: Assert terminal error-variant equality across push segmentations.
+    owner: sure-core
+    due: 2026-12-15

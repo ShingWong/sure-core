@@ -1,5 +1,7 @@
 /target
 **/*.rs.bk
+# project brain state (never committed)
+.positronic/
 /fuzz/target
 /crates/sure-mime/fuzz/target
 /crates/sure-mime/fuzz/corpus/**/crash-*

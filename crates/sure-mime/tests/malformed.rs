@@ -186,6 +186,15 @@ fn arbitrary_small_inputs_never_panic() {
 }
 
 #[test]
+fn error_display_never_echoes_attacker_bytes() {
+    let marker = "ATTACKER-MARKER";
+    let input = format!("Content-Transfer-Encoding: {marker}\r\n\r\nbody");
+    let error = parse_message(input.as_bytes(), &Limits::default()).unwrap_err();
+    assert!(!format!("{error:?}").contains(marker));
+    assert!(!format!("{error}").contains(marker));
+}
+
+#[test]
 fn parser_cannot_be_reused_after_error() {
     let mut parser = MessageParser::new(Limits::default()).unwrap();
     let mut sink = |_event| {};
