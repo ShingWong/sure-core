@@ -14,9 +14,10 @@ permissions:
 
 jobs:
   gate:
-    uses: ShingWong/sure-ci-gate/.github/workflows/security-gate.yml@1b7c7b0f2ef2319d6833721f537419565acacfd8
+    uses: ShingWong/sure-ci-gate/.github/workflows/security-gate.yml@2d4e04655f4891ca44d2da9495a7347aed59fe17
     with:
-      gate-ref: 1b7c7b0f2ef2319d6833721f537419565acacfd8
+      gate-ref: 2d4e04655f4891ca44d2da9495a7347aed59fe17
+      history: true
     secrets:
       # Optional: without it, only the public structural rules run.
       denylist-token: ${{ secrets.SURE_SECURITY_TOKEN }}
